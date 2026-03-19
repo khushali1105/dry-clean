@@ -60,6 +60,15 @@ const paymentSchema = new mongoose.Schema(
         settlementDate: {
             type: Date,
         },
+        breakdown: [
+            {
+                serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },
+                serviceName: String,
+                quantity: Number,
+                pricePerUnit: Number,
+                subtotal: Number,
+            }
+        ],
     },
     {
         timestamps: true,

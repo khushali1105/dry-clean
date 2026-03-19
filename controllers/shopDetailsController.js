@@ -31,10 +31,11 @@ export const createShopDetails = async (req, res) => {
             userId,
             shopName,
             shopAddress,
-            phone: user?.phone || "0000000000", // Fallback if user somehow lacks a phone
+            phone: user?.phone || "0000000000",
             shopRatings: shopRatings || 0,
             shopImage,
             status: status || "available",
+            services: services ? services.filter((v, i, a) => a.findIndex(t => (t.serviceId === v.serviceId)) === i) : []
         });
 
         sendSuccess(res, 201, "Shop details created successfully", shopDetails);
@@ -259,7 +260,7 @@ export const adminCreateShop = async (req, res) => {
             commissionPercentage: commissionPercentage || 0,
             shopRatings: 0,
             shopImage: "",
-            services: services || []
+            services: services ? services.filter((v, i, a) => a.findIndex(t => (t.serviceId === v.serviceId)) === i) : []
         });
 
         sendSuccess(res, 201, "Shop and User created successfully", {
@@ -304,7 +305,9 @@ export const adminUpdateShop = async (req, res) => {
                     ...(pincode && { pincode }),
                     ...(location && { location }),
                     ...(commissionPercentage !== undefined && { commissionPercentage }),
-                    ...(services && { services }),
+                    ...(services && { 
+                        services: services.filter((v, i, a) => a.findIndex(t => (t.serviceId === v.serviceId)) === i) 
+                    }),
                 }
             },
             { new: true }

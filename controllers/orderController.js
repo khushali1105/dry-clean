@@ -1,15 +1,19 @@
 import Order from "../models/Order.js";
 import User from "../models/User.js";
+import DeliveryPerson from "../models/DeliveryPerson.js";
 import ShopOrderAction from "../models/ShopOrderAction.js";
+import Payment from "../models/Payment.js";
+import Service from "../models/servicemodel.js";
+import ShopDetails from "../models/Shopdetails.js";
 import { sendSuccess, sendError } from "../utils/responseHandler.js";
 import { sendSMS } from "../utils/twilioService.js";
 
 // Create a new order
 export const createOrder = async (req, res) => {
     try {
-        const { shop, items, pickupAddress, deliveryAddress, pickupSchedule, totalAmount, phone } = req.body;
+        const { shop, services, pickupAddress, deliveryAddress, pickupSchedule, phone } = req.body;
 
-        if (!shop || !items || items.length === 0 || !pickupAddress || !deliveryAddress || !pickupSchedule || !totalAmount) {
+        if (!shop || !services || services.length === 0 || !pickupAddress || !deliveryAddress || !pickupSchedule) {
             return sendError(res, 400, "All required fields must be provided");
         }
 
@@ -25,17 +29,155 @@ export const createOrder = async (req, res) => {
             await user.save();
         }
 
+        // Fetch shop details to get shop-specific prices
+        // Supporting both ShopDetails _id and owner userId
+        let shopDoc = await ShopDetails.findById(shop).populate("services.serviceId");
+        if (!shopDoc) {
+            shopDoc = await ShopDetails.findOne({ userId: shop }).populate("services.serviceId");
+        }
+
+        if (!shopDoc) {
+            return sendError(res, 404, "Shop details not found for the given ID or User ID");
+        }
+
+        // Server-side price calculation
+        let totalAmount = 0;
+        const priceBreakdown = [];
+
+        for (const item of services) {
+            // Find the service in the shop's defined services
+            // Support matching by either global serviceId OR the shop-specific sub-document _id
+            const shopService = shopDoc.services.find(
+                (s) => s.serviceId && (
+                    (s.serviceId._id ? s.serviceId._id.toString() : s.serviceId.toString()) === item.serviceId ||
+                    s._id.toString() === item.serviceId
+                )
+            );
+
+            if (!shopService) {
+                return sendError(res, 400, `Service ${item.serviceId} is not offered by this shop or has been removed.`);
+            }
+
+            // Always use the actual Service ID for the order logic
+            const actualServiceId = shopService.serviceId._id ? shopService.serviceId._id : shopService.serviceId;
+            const serviceDoc = shopService.serviceId._id ? shopService.serviceId : (await Service.findById(actualServiceId));
+            
+            if (!serviceDoc) {
+                return sendError(res, 400, `Service details not found for ${item.serviceId}`);
+            }
+
+            const price = shopService.price;
+
+            if (price === undefined || price === null) {
+                return sendError(res, 500, `Price not configured for service ${serviceDoc.name} in this shop.`);
+            }
+
+            const subtotal = price * item.quantity;
+            totalAmount += subtotal;
+
+            priceBreakdown.push({
+                serviceId: serviceDoc._id,
+                serviceName: serviceDoc.name,
+                quantity: item.quantity,
+                pricePerUnit: price,
+                subtotal: subtotal
+            });
+        }
+
         const newOrder = await Order.create({
             customer: req.user.id,
             shop,
-            items,
+            items: priceBreakdown.map(item => ({
+                service: item.serviceId,
+                itemName: item.serviceName,
+                quantity: item.quantity,
+                price: item.pricePerUnit,
+                finalPrice: item.subtotal
+            })),
             pickupAddress,
             deliveryAddress,
             pickupSchedule,
             totalAmount,
+            priceBreakdown
         });
 
-        sendSuccess(res, 201, "Order created successfully", newOrder);
+        // Create Payment document
+        const newPayment = await Payment.create({
+            orderId: newOrder._id,
+            userId: req.user.id,
+            shopId: shopDoc._id, // Use ShopDetails document ID
+            totalAmount,
+            finalAmount: totalAmount,
+            breakdown: priceBreakdown,
+            paymentStatus: "Pending"
+        });
+
+        // Link Payment to Order
+        newOrder.paymentId = newPayment._id;
+        await newOrder.save();
+
+        sendSuccess(res, 201, "Order created successfully", { order: newOrder, payment: newPayment });
+    } catch (error) {
+        sendError(res, 500, error.message);
+    }
+};
+
+// Calculate price preview (utility API)
+export const calculatePrice = async (req, res) => {
+    try {
+        const { shopId, services } = req.body;
+
+        if (!shopId || !services || !Array.isArray(services)) {
+            return sendError(res, 400, "shopId and services array are required");
+        }
+
+        // Fetch shop details to get shop-specific prices
+        // Supporting both ShopDetails _id and owner userId
+        let shopDoc = await ShopDetails.findById(shopId).populate("services.serviceId");
+        if (!shopDoc) {
+            shopDoc = await ShopDetails.findOne({ userId: shopId }).populate("services.serviceId");
+        }
+
+        if (!shopDoc) {
+            return sendError(res, 404, "Shop details not found for the given ID or User ID");
+        }
+
+        let totalAmount = 0;
+        const breakdown = [];
+
+        for (const item of services) {
+            const shopService = shopDoc.services.find(
+                (s) => s.serviceId && (
+                    (s.serviceId._id ? s.serviceId._id.toString() : s.serviceId.toString()) === item.serviceId ||
+                    s._id.toString() === item.serviceId
+                )
+            );
+
+            if (!shopService) {
+                return sendError(res, 400, `Service ${item.serviceId} is not offered by this shop or has been removed.`);
+            }
+
+            const actualServiceId = shopService.serviceId._id ? shopService.serviceId._id : shopService.serviceId;
+            const serviceDoc = shopService.serviceId._id ? shopService.serviceId : (await Service.findById(actualServiceId));
+
+            const price = shopService.price || 0;
+            const subtotal = price * item.quantity;
+            totalAmount += subtotal;
+
+            breakdown.push({
+                serviceId: actualServiceId,
+                serviceName: serviceDoc ? serviceDoc.name : "Unknown Service",
+                quantity: item.quantity,
+                pricePerUnit: price,
+                subtotal: subtotal
+            });
+        }
+
+        sendSuccess(res, 200, "Price calculated successfully", {
+            breakdown,
+            totalAmount,
+            currency: "INR"
+        });
     } catch (error) {
         sendError(res, 500, error.message);
     }
@@ -107,7 +249,9 @@ Items: ${itemDetails}
 Total Amount: ₹${order.totalAmount} (collect at delivery).`;
 
             if (customerPhone) {
-                await sendSMS(customerPhone, body);
+                sendSMS(customerPhone, body).catch(err => {
+                    console.error("Delayed Customer SMS error:", err);
+                });
             } else {
                 console.warn(`Could not send SMS for order ${orderId}: Customer phone missing or user deleted.`);
             }
@@ -268,6 +412,57 @@ export const deleteOrder = async (req, res) => {
 
         sendSuccess(res, 200, "Order deleted successfully");
     } catch (error) {
+        sendError(res, 500, error.message);
+    }
+};
+
+// Assign Delivery Person and Notify via SMS
+export const assignDeliveryAndNotify = async (req, res) => {
+    try {
+        const { orderId, deliveryPersonId } = req.body;
+
+        if (!orderId || !deliveryPersonId) {
+            return sendError(res, 400, "Order ID and Delivery Person ID are required");
+        }
+
+        const order = await Order.findById(orderId).populate("customer");
+        if (!order) {
+            return sendError(res, 404, "Order not found");
+        }
+
+        const deliveryPerson = await DeliveryPerson.findById(deliveryPersonId);
+        if (!deliveryPerson) {
+            return sendError(res, 404, "Delivery person not found");
+        }
+
+        // Update order
+        order.deliveryPersonName = deliveryPerson.name;
+        order.deliveryPersonPhone = deliveryPerson.phone;
+        await order.save();
+
+        // Prepare SMS body
+        const customerName = `${order.customer?.firstName || ""} ${order.customer?.lastName || ""}`.trim() || "Customer";
+        const itemsList = order.items.map(i => `${i.itemName} (x${i.quantity})`).join(", ");
+        
+        const smsBody = `New Delivery Assigned!
+Order ID: #${order._id.toString().slice(-6)}
+Customer: ${customerName}
+Address: ${order.deliveryAddress}
+Items: ${itemsList}
+Total: ₹${order.totalAmount}
+Please contact customer if needed.`;
+
+        // Send SMS to delivery person (async)
+        sendSMS(deliveryPerson.phone, smsBody).catch(err => {
+            console.error("Delayed SMS error:", err);
+        });
+
+        sendSuccess(res, 200, "Delivery person assigned and notified successfully", {
+            orderId: order._id,
+            assignedTo: deliveryPerson.name
+        });
+    } catch (error) {
+        console.error("Error in assignDeliveryAndNotify:", error);
         sendError(res, 500, error.message);
     }
 };

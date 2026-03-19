@@ -64,7 +64,8 @@ const orderSchema = new mongoose.Schema(
                 "Delivered",
                 "Cancelled",
                 "Active",
-                "Urgent"
+                "Urgent",
+                "Completed"
             ],
             default: "Pending",
         },
@@ -78,6 +79,16 @@ const orderSchema = new mongoose.Schema(
         deliveryPersonPhone: {
             type: String,
         },
+        priceBreakdown: [
+            {
+                serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },
+                serviceName: String,
+                quantity: Number,
+                pricePerUnit: Number,
+                subtotal: Number,
+            }
+        ],
+        paymentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment' },
     },
     {
         timestamps: true,

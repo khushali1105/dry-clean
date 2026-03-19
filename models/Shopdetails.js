@@ -45,8 +45,15 @@ const shopDetailsSchema = new mongoose.Schema(
             default: 0,
         },
         services: [{
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "Service",
+            serviceId: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: "Service",
+            },
+            price: {
+                type: Number,
+                required: true,
+                min: 0
+            }
         }],
         status: {
             type: String,
